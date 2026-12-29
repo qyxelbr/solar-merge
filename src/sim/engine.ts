@@ -1,6 +1,7 @@
 // Motor de física 2D e fusão determinístico (zero DOM, 60fps suave, testável em Node)
 
 import { BOARD, PLANETS } from './planets.ts';
+import { getLevelConfig, type LevelConfig } from './progression.ts';
 
 export interface Body {
   id: number;
@@ -35,6 +36,7 @@ export interface SolarWorld {
   bodies: Body[];
   nextId: number;
   score: number;
+  level: number;
   highestTier: number;
   currentTier: number;
   nextTier: number;
@@ -55,19 +57,21 @@ function nextRand(world: SolarWorld): number {
 }
 
 function rollSpawnTier(world: SolarWorld): number {
+  const cfg = getLevelConfig(world.level);
   const r = nextRand(world);
-  if (r < 0.36) return 0;
-  if (r < 0.66) return 1;
-  if (r < 0.86) return 2;
-  if (r < 0.96) return 3;
-  return Math.min(4, BOARD.maxSpawnTier);
+  if (r < 0.34) return 0;
+  if (r < 0.62) return 1;
+  if (r < 0.82) return 2;
+  if (r < 0.94) return 3;
+  return Math.min(cfg.maxSpawnTier, 4 + (cfg.maxSpawnTier >= 5 && r > 0.98 ? 1 : 0));
 }
 
-export function createWorld(seed = Date.now()): SolarWorld {
+export function createWorld(seed = Date.now(), startLevel = 1): SolarWorld {
   const world: SolarWorld = {
     bodies: [],
     nextId: 1,
     score: 0,
+    level: Math.max(1, startLevel),
     highestTier: 0,
     currentTier: 0,
     nextTier: 1,
@@ -171,10 +175,13 @@ export function reviveWorld(world: SolarWorld): Body[] {
   return removed;
 }
 
-/** Avança a simulação de física + fusões em dtSec segundos */
+/** Avança a simulação de física + fusões em dtSec segundos com curva justa de dificuldade por nível */
 export function stepWorld(world: SolarWorld, dtSec: number): void {
   if (world.gameOver) return;
   const safeDt = Math.min(dtSec, 0.033);
+  const lvlCfg: LevelConfig = getLevelConfig(world.level);
+  const gravity = BOARD.gravity * lvlCfg.gravityScale;
+  const restitution = lvlCfg.restitution;
 
   if (world.comboTimerSec > 0) {
     world.comboTimerSec = Math.max(0, world.comboTimerSec - safeDt);
@@ -190,7 +197,7 @@ export function stepWorld(world: SolarWorld, dtSec: number): void {
     // 1. Integração
     for (const b of world.bodies) {
       b.ageSec += subDt;
-      b.vy += BOARD.gravity * subDt;
+      b.vy += gravity * subDt;
       b.vx *= BOARD.damping;
       b.vy *= BOARD.damping;
       b.x += b.vx * subDt;
@@ -199,14 +206,14 @@ export function stepWorld(world: SolarWorld, dtSec: number): void {
       // Colisão com paredes e chão
       if (b.x - b.radius < minX) {
         b.x = minX + b.radius;
-        b.vx = Math.abs(b.vx) * BOARD.restitution;
+        b.vx = Math.abs(b.vx) * restitution;
       } else if (b.x + b.radius > maxX) {
         b.x = maxX - b.radius;
-        b.vx = -Math.abs(b.vx) * BOARD.restitution;
+        b.vx = -Math.abs(b.vx) * restitution;
       }
       if (b.y + b.radius > maxY) {
         b.y = maxY - b.radius;
-        b.vy = -Math.abs(b.vy) * BOARD.restitution;
+        b.vy = -Math.abs(b.vy) * restitution;
         b.vx *= 0.94;
       }
     }
@@ -290,7 +297,7 @@ export function stepWorld(world: SolarWorld, dtSec: number): void {
           const rvy = b.vy - a.vy;
           const velAlongNormal = rvx * nx + rvy * ny;
           if (velAlongNormal < 0) {
-            const impulse = -(1 + BOARD.restitution) * velAlongNormal;
+            const impulse = -(1 + restitution) * velAlongNormal;
             a.vx -= impulse * nx * ratioA;
             a.vy -= impulse * ny * ratioA;
             b.vx += impulse * nx * ratioB;
@@ -318,7 +325,7 @@ export function stepWorld(world: SolarWorld, dtSec: number): void {
   world.isDanger = anyAboveDanger;
   if (anyAboveDanger) {
     world.overflowTimerSec += safeDt;
-    if (world.overflowTimerSec >= BOARD.overflowGraceSec) {
+    if (world.overflowTimerSec >= lvlCfg.overflowGraceSec) {
       world.gameOver = true;
       world.events.push({
         type: 'gameover',

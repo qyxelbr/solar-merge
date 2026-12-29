@@ -1,9 +1,16 @@
-// SOLAR MERGE — 5 níveis cósmicos vibrantes, planetas expressivos com olhos reativos, Agitar e Pix real
+// SOLAR MERGE — 300 níveis em 10 Eras, 120 customizações combináveis, 60fps leve e Pix real
 
 import './styles.css';
 import { SolarAudio } from './audio.ts';
-import { SOLAR_OFFERS, SOLAR_SKINS, getSolarOffer, type SkinId } from './meta/offers.ts';
+import {
+  CUSTOM_CATALOG,
+  getCatalogByCategory,
+  getCustomItem,
+  type CustomCategory,
+} from './meta/catalog.ts';
+import { SOLAR_OFFERS, getSolarOffer } from './meta/offers.ts';
 import { checkPendingPixRecovery, restorePixByPaymentId, runPixCheckout } from './pix.ts';
+import { drawCosmicScene, drawStyledPlanet, type ActiveVisualStyle } from './render/visuals.ts';
 import {
   clampDropX,
   clearSmallPlanets,
@@ -14,18 +21,24 @@ import {
   shakeWorld,
   smashPlanetById,
   stepWorld,
-  type Body,
   type SolarWorld,
 } from './sim/engine.ts';
-import { BOARD, PLANETS, getLevelForScore, getNextLevel } from './sim/planets.ts';
+import { BOARD, PLANETS } from './sim/planets.ts';
+import { MAX_LEVEL, getLevelConfig } from './sim/progression.ts';
 
 interface SaveData {
   bestScore: number;
+  level: number;
   gems: number;
   hammers: number;
   pulses: number;
-  ownedSkins: SkinId[];
-  activeSkin: SkinId;
+  ownedItems: string[];
+  equipped: {
+    skin: string;
+    shape: string;
+    scene: string;
+    fx: string;
+  };
   restoredPaymentIds: string[];
 }
 
@@ -57,21 +70,30 @@ interface FloatText {
   size: number;
 }
 
-const SAVE_KEY = 'solar_merge_profile_v1';
+const SAVE_KEY = 'solar_merge_profile_v2';
+const MAX_PARTICLES = 60;
 
 function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<SaveData>;
+      const p = JSON.parse(raw) as Partial<SaveData>;
       return {
-        bestScore: parsed.bestScore ?? 0,
-        gems: parsed.gems ?? 30,
-        hammers: parsed.hammers ?? 1,
-        pulses: parsed.pulses ?? 1,
-        ownedSkins: Array.isArray(parsed.ownedSkins) && parsed.ownedSkins.length > 0 ? parsed.ownedSkins : ['classic'],
-        activeSkin: parsed.activeSkin ?? 'classic',
-        restoredPaymentIds: Array.isArray(parsed.restoredPaymentIds) ? parsed.restoredPaymentIds : [],
+        bestScore: p.bestScore ?? 0,
+        level: Math.max(1, Math.min(MAX_LEVEL, p.level ?? 1)),
+        gems: p.gems ?? 45,
+        hammers: p.hammers ?? 1,
+        pulses: p.pulses ?? 1,
+        ownedItems: Array.isArray(p.ownedItems)
+          ? p.ownedItems
+          : ['skin_0', 'shape_0', 'scene_0', 'fx_0'],
+        equipped: {
+          skin: p.equipped?.skin ?? 'skin_0',
+          shape: p.equipped?.shape ?? 'shape_0',
+          scene: p.equipped?.scene ?? 'scene_0',
+          fx: p.equipped?.fx ?? 'fx_0',
+        },
+        restoredPaymentIds: Array.isArray(p.restoredPaymentIds) ? p.restoredPaymentIds : [],
       };
     }
   } catch {
@@ -79,11 +101,12 @@ function loadSave(): SaveData {
   }
   return {
     bestScore: 0,
-    gems: 30,
+    level: 1,
+    gems: 45,
     hammers: 1,
     pulses: 1,
-    ownedSkins: ['classic'],
-    activeSkin: 'classic',
+    ownedItems: ['skin_0', 'shape_0', 'scene_0', 'fx_0'],
+    equipped: { skin: 'skin_0', shape: 'shape_0', scene: 'scene_0', fx: 'fx_0' },
     restoredPaymentIds: [],
   };
 }
@@ -107,13 +130,12 @@ ctx.scale(dpr, dpr);
 
 const audio = new SolarAudio();
 let save = loadSave();
-let world: SolarWorld = createWorld();
+let world: SolarWorld = createWorld(Date.now(), save.level);
 let aimX = BOARD.width / 2;
 let dropCooldownSec = 0;
 let shakeCooldownSec = 0;
 let hammerMode = false;
 let shakeTime = 0;
-let currentLevelNum = 1;
 let levelFlashAlpha = 0;
 let levelBannerText = '';
 let levelBannerSub = '';
@@ -130,19 +152,53 @@ function showToast(msg: string): void {
   window.setTimeout(() => el.remove(), 2500);
 }
 
-function spawnBurst(x: number, y: number, color: string, count: number, maxR: number): void {
+/** Resolve o visual ativo combinando a Era do nível (1..300) + customizações equipadas */
+function getActiveVisualStyle(): ActiveVisualStyle {
+  const cfg = getLevelConfig(world.level);
+  const era = cfg.era;
+  const skin = getCustomItem(save.equipped.skin);
+  const shapeItem = getCustomItem(save.equipped.shape);
+  const sceneItem = getCustomItem(save.equipped.scene);
+
+  const customSceneActive = sceneItem && sceneItem.id !== 'scene_0';
+  const customShapeActive = shapeItem && shapeItem.id !== 'shape_0';
+  const customSkinActive = skin && skin.id !== 'skin_0';
+
+  return {
+    bgTop: customSceneActive ? sceneItem.primaryColor : era.bgTop,
+    bgBottom: era.bgBottom,
+    nebulaA: era.nebulaA,
+    nebulaB: era.nebulaB,
+    accent: customSceneActive ? sceneItem.secondaryColor : era.accent,
+    bgPattern: customSceneActive && sceneItem.bgPattern ? sceneItem.bgPattern : era.bgPattern,
+    shape: customShapeActive && shapeItem.shapeStyle ? shapeItem.shapeStyle : era.shape,
+    skinPrimary: customSkinActive ? skin.primaryColor : null,
+    skinSecondary: customSkinActive ? skin.secondaryColor : null,
+  };
+}
+
+function spawnBurst(x: number, y: number, fallbackColor: string, count: number, maxR: number): void {
+  const fx = getCustomItem(save.equipped.fx);
+  const color = fx && fx.id !== 'fx_0' ? fx.primaryColor : fallbackColor;
+  const mode = fx?.fxMode ?? 'ring';
+
   shockwaves.push({ x, y, r: 10, maxR, color, alpha: 0.95 });
-  for (let i = 0; i < count; i++) {
-    const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
-    const spd = 80 + Math.random() * 210;
+  if (mode === 'double' || mode === 'prism') {
+    shockwaves.push({ x, y, r: 4, maxR: maxR * 1.35, color: fx?.secondaryColor ?? '#ffffff', alpha: 0.85 });
+  }
+
+  const budget = Math.min(count, Math.max(0, MAX_PARTICLES - particles.length));
+  for (let i = 0; i < budget; i++) {
+    const angle = (Math.PI * 2 * i) / Math.max(1, budget) + Math.random() * 0.4;
+    const spd = 75 + Math.random() * 195;
     particles.push({
       x,
       y,
       vx: Math.cos(angle) * spd,
       vy: Math.sin(angle) * spd,
-      color,
-      life: 0.55 + Math.random() * 0.3,
-      size: 2.5 + Math.random() * 3.5,
+      color: i % 2 === 0 ? color : fx?.secondaryColor ?? '#ffffff',
+      life: 0.48 + Math.random() * 0.25,
+      size: 2.2 + Math.random() * 3,
     });
   }
 }
@@ -150,107 +206,127 @@ function spawnBurst(x: number, y: number, color: string, count: number, maxR: nu
 function applyOfferToSave(offerId: string, paymentId?: string): void {
   const offer = getSolarOffer(offerId);
   if (!offer) return;
-  if (paymentId && save.restoredPaymentIds.includes(paymentId)) {
-    return;
-  }
+  if (paymentId && save.restoredPaymentIds.includes(paymentId)) return;
   save.gems += offer.gems;
   save.hammers += offer.hammers;
   save.pulses += offer.pulses;
-  if (offer.unlocksSkin) {
-    if (!save.ownedSkins.includes(offer.unlocksSkin)) {
-      save.ownedSkins.push(offer.unlocksSkin);
-    }
-    save.activeSkin = offer.unlocksSkin;
-  }
-  if (paymentId) {
-    save.restoredPaymentIds.push(paymentId);
-  }
+  if (paymentId) save.restoredPaymentIds.push(paymentId);
   persistSave(save);
   renderHud();
 }
 
-function openSkinsModal(): void {
+function openCustomizeModal(initialTab: CustomCategory = 'skin'): void {
   const modal = document.createElement('div');
   modal.className = 'modal';
+  let activeTab: CustomCategory = initialTab;
 
-  const renderSkins = () => {
+  const tabMeta: Array<{ id: CustomCategory; label: string }> = [
+    { id: 'skin', label: 'Skins (30)' },
+    { id: 'shape', label: 'Formatos (30)' },
+    { id: 'scene', label: 'Cenários (30)' },
+    { id: 'fx', label: 'Efeitos (30)' },
+  ];
+
+  const renderModal = () => {
+    const items = getCatalogByCategory(activeTab);
     modal.innerHTML = `
-      <div class="modal-box">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <h3 style="margin:0;font-family:var(--display);font-size:19px;">Skins & Visual</h3>
-          <button id="sm-skins-close" class="btn" style="padding:6px 10px;">Fechar</button>
+      <div class="modal-box" style="width:min(95vw,410px);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;font-family:var(--display);font-size:18px;">Customizar · ${CUSTOM_CATALOG.length} itens</h3>
+          <button id="cm-close" class="btn" style="padding:5px 10px;">Fechar</button>
         </div>
-        <div class="small-muted" style="margin-bottom:10px;">Personalize seus planetas com efeitos exclusivos (desbloqueio permanente).</div>
-        ${SOLAR_SKINS.map((s) => {
-          const owned = save.ownedSkins.includes(s.id);
-          const active = save.activeSkin === s.id;
-          return `
-            <div class="offer-row ${active ? 'best' : ''}">
-              <div style="display:flex;align-items:center;gap:10px;">
-                <span style="width:28px;height:28px;border-radius:50%;background:radial-gradient(circle at 30% 30%, ${s.accentColor}, ${s.previewColor});box-shadow:0 0 12px ${s.previewColor};flex-shrink:0;"></span>
-                <div>
-                  <div style="font-weight:700;font-size:13px;">${s.name} ${active ? '<span class="badge">ATIVA</span>' : ''}</div>
-                  <div class="small-muted" style="font-size:11px;">${s.description}</div>
+        <div class="small-muted" style="margin-bottom:8px;">Saldo: <strong style="color:var(--cyan);">${save.gems} Gemas</strong> · Desbloqueio permanente</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-bottom:10px;">
+          ${tabMeta
+            .map(
+              (t) =>
+                `<button class="btn cm-tab ${t.id === activeTab ? 'active-tool' : ''}" data-tab="${t.id}" style="padding:6px 4px;font-size:10.5px;">${t.label}</button>`,
+            )
+            .join('')}
+        </div>
+        <div style="max-height:54vh;overflow-y:auto;padding-right:2px;">
+          ${items
+            .map((item) => {
+              const owned = save.ownedItems.includes(item.id);
+              const equipped = save.equipped[activeTab] === item.id;
+              return `
+                <div class="offer-row ${equipped ? 'best' : ''}" style="padding:8px 10px;">
+                  <div style="display:flex;align-items:center;gap:9px;">
+                    <span style="width:24px;height:24px;border-radius:${activeTab === 'shape' ? '6px' : '50%'};background:radial-gradient(circle at 30% 30%, ${item.secondaryColor}, ${item.primaryColor});box-shadow:0 0 10px ${item.primaryColor};flex-shrink:0;"></span>
+                    <div>
+                      <div style="font-weight:700;font-size:12.5px;">${item.name} ${equipped ? '<span class="badge">ATIVO</span>' : ''}</div>
+                      <div class="small-muted" style="font-size:10.5px;">${owned ? 'Desbloqueado' : `${item.gemCost} Gemas ou Pix ${item.pixDisplay}`}</div>
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:4px;flex-shrink:0;">
+                    ${
+                      owned
+                        ? `<button class="btn cm-equip" data-id="${item.id}" style="padding:6px 9px;font-size:11px;">${equipped ? 'Usando' : 'Usar'}</button>`
+                        : `
+                          <button class="btn cm-buy-gem" data-id="${item.id}" style="padding:6px 8px;font-size:10.5px;">${item.gemCost}G</button>
+                          <button class="btn btn-primary cm-buy-pix" data-id="${item.id}" style="width:auto;padding:6px 8px;font-size:10.5px;">${item.pixDisplay}</button>
+                        `
+                    }
+                  </div>
                 </div>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
-                ${
-                  owned
-                    ? `<button class="btn sm-equip" data-skin="${s.id}" style="padding:7px 10px;font-size:11.5px;">${active ? 'Equipada' : 'Equipar'}</button>`
-                    : `
-                      <button class="btn btn-primary sm-buy-skin-pix" data-offer="${s.offerId}" style="padding:7px 10px;font-size:11.5px;">Pix ${s.priceDisplay}</button>
-                      <button class="btn sm-buy-skin-gem" data-skin="${s.id}" style="padding:5px 8px;font-size:10.5px;">${s.gemCost} Gemas</button>
-                    `
-                }
-              </div>
-            </div>
-          `;
-        }).join('')}
+              `;
+            })
+            .join('')}
+        </div>
       </div>
     `;
 
-    modal.querySelector('#sm-skins-close')?.addEventListener('click', () => modal.remove());
-
-    modal.querySelectorAll('.sm-equip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const skinId = (btn as HTMLElement).dataset.skin as SkinId;
-        save.activeSkin = skinId;
-        persistSave(save);
-        renderHud();
-        renderSkins();
-        showToast('Skin equipada!');
+    modal.querySelector('#cm-close')?.addEventListener('click', () => modal.remove());
+    modal.querySelectorAll('.cm-tab').forEach((b) => {
+      b.addEventListener('click', () => {
+        activeTab = (b as HTMLElement).dataset.tab as CustomCategory;
+        renderModal();
       });
     });
 
-    modal.querySelectorAll('.sm-buy-skin-gem').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const skinId = (btn as HTMLElement).dataset.skin as SkinId;
-        const skin = SOLAR_SKINS.find((x) => x.id === skinId);
-        if (!skin) return;
-        if (save.gems < skin.gemCost) {
-          showToast(`Faltam ${skin.gemCost - save.gems} gemas! Compre via Pix na hora.`);
+    modal.querySelectorAll('.cm-equip').forEach((b) => {
+      b.addEventListener('click', () => {
+        const id = (b as HTMLElement).dataset.id!;
+        save.equipped[activeTab] = id;
+        persistSave(save);
+        renderHud();
+        renderModal();
+      });
+    });
+
+    modal.querySelectorAll('.cm-buy-gem').forEach((b) => {
+      b.addEventListener('click', () => {
+        const item = getCustomItem((b as HTMLElement).dataset.id!);
+        if (!item) return;
+        if (save.gems < item.gemCost) {
+          showToast(`Faltam ${item.gemCost - save.gems} gemas — desbloqueie no Pix!`);
           return;
         }
-        save.gems -= skin.gemCost;
-        if (!save.ownedSkins.includes(skin.id)) save.ownedSkins.push(skin.id);
-        save.activeSkin = skin.id;
+        save.gems -= item.gemCost;
+        if (!save.ownedItems.includes(item.id)) save.ownedItems.push(item.id);
+        save.equipped[item.category] = item.id;
         persistSave(save);
         audio.playLevelUp();
         renderHud();
-        renderSkins();
-        showToast(`Skin ${skin.name} desbloqueada!`);
+        renderModal();
+        showToast(`${item.name} equipado!`);
       });
     });
 
-    modal.querySelectorAll('.sm-buy-skin-pix').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const offerId = (btn as HTMLElement).dataset.offer!;
+    modal.querySelectorAll('.cm-buy-pix').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const item = getCustomItem((b as HTMLElement).dataset.id!);
+        if (!item) return;
         modal.remove();
-        const res = await runPixCheckout(offerId);
+        const res = await runPixCheckout(item.pixOfferId);
         if (res.approved) {
-          applyOfferToSave(offerId, res.paymentId);
+          applyOfferToSave(item.pixOfferId, res.paymentId);
+          if (!save.ownedItems.includes(item.id)) save.ownedItems.push(item.id);
+          save.equipped[item.category] = item.id;
+          persistSave(save);
           audio.playLevelUp();
-          showToast(`Pix confirmado! Skin equipada (Recibo #${res.paymentId ?? ''})`);
+          renderHud();
+          showToast(`Pix confirmado! ${item.name} equipado!`);
         } else if (res.error) {
           showToast(res.error);
         }
@@ -259,7 +335,7 @@ function openSkinsModal(): void {
   };
 
   document.body.appendChild(modal);
-  renderSkins();
+  renderModal();
 }
 
 function openShopModal(): void {
@@ -287,7 +363,7 @@ function openShopModal(): void {
         )
         .join('')}
       <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);text-align:left;">
-        <div class="small-muted" style="margin-bottom:6px;">Trocou de celular ou navegador? Restaure pelo nº da transação Pix:</div>
+        <div class="small-muted" style="margin-bottom:6px;">Trocou de celular? Restaure pelo nº da transação Pix:</div>
         <div style="display:flex;gap:6px;">
           <input id="sm-restore-id" type="text" placeholder="Ex: 196829341111" style="flex:1;background:#070a14;color:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12px;" />
           <button id="sm-restore-btn" class="btn" style="padding:8px 12px;">Restaurar</button>
@@ -306,9 +382,7 @@ function openShopModal(): void {
       if (res.approved) {
         applyOfferToSave(id, res.paymentId);
         showToast(`Pix confirmado! Recibo #${res.paymentId ?? ''}`);
-      } else if (res.error) {
-        showToast(res.error);
-      }
+      } else if (res.error) showToast(res.error);
     });
   });
 
@@ -320,28 +394,25 @@ function openShopModal(): void {
       applyOfferToSave(r.offerId, pid.replace(/\D/g, ''));
       modal.remove();
       showToast(r.message);
-    } else {
-      showToast(r.message);
-    }
+    } else showToast(r.message);
   });
 }
 
 function openGameOverModal(): void {
   const bestPlanet = PLANETS[world.highestTier]!;
-  const lvl = getLevelForScore(world.score);
-  const isNewRecord = world.score >= save.bestScore && world.score > 0;
+  const cfg = getLevelConfig(world.level);
   const modal = document.createElement('div');
   modal.className = 'modal';
   modal.innerHTML = `
     <div class="modal-box">
-      <span class="badge ${isNewRecord ? 'gold' : ''}">${isNewRecord ? 'NOVO RECORDE' : `NÍVEL ${lvl.level} · ${lvl.name}`}</span>
+      <span class="badge gold">NÍVEL ${cfg.level}/300 · ${cfg.era.name}</span>
       <div style="font-family:var(--display);font-size:38px;font-weight:800;margin:8px 0 2px;">${world.score}</div>
       <div class="small-muted" style="margin-bottom:14px;">Maior planeta: <strong style="color:${bestPlanet.midColor};">${bestPlanet.name}</strong> · Recorde: ${save.bestScore}</div>
 
       <button id="sm-revive-pix" class="btn btn-primary" style="margin-bottom:8px;">
         Resgate Solar (Limpar Topo + 2 Martelos) · Pix R$ 2,90
       </button>
-      <button id="sm-restart" class="btn" style="width:100%;margin-bottom:8px;padding:12px;">Jogar de novo</button>
+      <button id="sm-restart" class="btn" style="width:100%;margin-bottom:8px;padding:12px;">Jogar de novo (Nível ${save.level})</button>
       <button id="sm-share" class="btn" style="width:100%;border-color:rgba(34,197,94,0.4);color:var(--green);">Desafiar amigo no WhatsApp</button>
     </div>
   `;
@@ -350,27 +421,24 @@ function openGameOverModal(): void {
   modal.querySelector('#sm-revive-pix')?.addEventListener('click', async () => {
     const res = await runPixCheckout('solar_rescue_290');
     if (res.approved) {
-      applyOfferToSave('solar_rescue_290');
+      applyOfferToSave('solar_rescue_290', res.paymentId);
       const cleared = reviveWorld(world);
-      for (const b of cleared) spawnBurst(b.x, b.y, PLANETS[b.tier]!.midColor, 14, b.radius * 2);
+      for (const b of cleared) spawnBurst(b.x, b.y, PLANETS[b.tier]!.midColor, 10, b.radius * 2);
       audio.playPowerup();
       modal.remove();
-      showToast('Topo limpo! Continue até o Sol!');
-    } else if (res.error) {
-      showToast(res.error);
-    }
+      showToast('Topo limpo! Continue subindo!');
+    } else if (res.error) showToast(res.error);
   });
 
   modal.querySelector('#sm-restart')?.addEventListener('click', () => {
     modal.remove();
-    world = createWorld(Date.now());
-    currentLevelNum = 1;
+    world = createWorld(Date.now(), save.level);
     hammerMode = false;
     renderHud();
   });
 
   modal.querySelector('#sm-share')?.addEventListener('click', () => {
-    const text = `Cheguei ao Nível ${lvl.level} (${lvl.name}) com ${world.score} pontos e criei ${bestPlanet.name} no SOLAR MERGE! Duvido você criar o Sol: ${window.location.origin}`;
+    const text = `Cheguei ao Nível ${cfg.level}/300 (${cfg.era.name}) com ${world.score} pontos no SOLAR MERGE! Duvido passar de mim: ${window.location.origin}`;
     if (navigator.share) {
       void navigator.share({ title: 'SOLAR MERGE', text, url: window.location.origin }).catch(() => {});
     } else {
@@ -381,14 +449,12 @@ function openGameOverModal(): void {
 
 function renderHud(): void {
   const nextDef = PLANETS[world.nextTier]!;
-  const lvl = getLevelForScore(world.score);
-  const nextLvl = getNextLevel(world.score);
-  const lvlPct = nextLvl
-    ? Math.min(100, Math.round(((world.score - lvl.minScore) / Math.max(1, nextLvl.minScore - lvl.minScore)) * 100))
-    : 100;
+  const cfg = getLevelConfig(world.level);
+  const style = getActiveVisualStyle();
+  const lvlPct = Math.min(100, Math.round((world.score / Math.max(1, cfg.targetScore)) * 100));
 
-  canvas.style.borderColor = lvl.accent;
-  canvas.style.boxShadow = `0 16px 48px ${lvl.nebulaA}`;
+  canvas.style.borderColor = style.accent;
+  canvas.style.boxShadow = `0 14px 44px ${style.nebulaA}`;
 
   const shakeReady = shakeCooldownSec <= 0;
 
@@ -402,22 +468,22 @@ function renderHud(): void {
     </div>
 
     <div class="level-bar-wrap">
-      <span class="level-tag" style="color:${lvl.accent};">NV.${lvl.level} · ${lvl.name}</span>
+      <span class="level-tag" style="color:${style.accent};">NV.${cfg.level}/300 · ${cfg.era.name.toUpperCase()}</span>
       <div class="level-track">
-        <div class="level-fill" style="width:${lvlPct}%;background:${lvl.accent};"></div>
+        <div class="level-fill" style="width:${lvlPct}%;background:${style.accent};"></div>
       </div>
-      <span class="level-tag" style="color:var(--muted);">${nextLvl ? `${lvlPct}%` : 'MÁX'}</span>
+      <span class="level-tag" style="color:var(--muted);">${lvlPct}%</span>
     </div>
 
     <div class="hud-top">
       <div class="score-box">
         <div class="score-val">${world.score}</div>
-        <div class="score-sub">REC ${save.bestScore} · PRÓX: <span style="color:${nextDef.midColor};">${nextDef.name.toUpperCase()}</span></div>
+        <div class="score-sub">META ${cfg.targetScore} · PRÓX: <span style="color:${nextDef.midColor};">${nextDef.name.toUpperCase()}</span></div>
       </div>
       <div class="pill-row">
-        <span class="pill cyan">${save.gems} Gemas</span>
-        <button id="btn-skins" class="btn" style="padding:6px 10px;">Skins</button>
-        <button id="btn-shop" class="btn" style="padding:6px 11px;border-color:rgba(250,204,21,0.45);color:var(--gold);">Loja Pix</button>
+        <span class="pill cyan">${save.gems}G</span>
+        <button id="btn-custom" class="btn" style="padding:6px 9px;">Customizar</button>
+        <button id="btn-shop" class="btn" style="padding:6px 10px;border-color:rgba(250,204,21,0.45);color:var(--gold);">Loja Pix</button>
       </div>
     </div>
 
@@ -430,13 +496,13 @@ function renderHud(): void {
   `;
 
   uiRoot.querySelector('#btn-shop')?.addEventListener('click', openShopModal);
-  uiRoot.querySelector('#btn-skins')?.addEventListener('click', openSkinsModal);
+  uiRoot.querySelector('#btn-custom')?.addEventListener('click', () => openCustomizeModal('skin'));
 
   uiRoot.querySelector('#btn-hammer')?.addEventListener('click', async () => {
     if (save.hammers <= 0) {
       const res = await runPixCheckout('solar_rescue_290');
       if (res.approved) {
-        applyOfferToSave('solar_rescue_290');
+        applyOfferToSave('solar_rescue_290', res.paymentId);
         showToast('Pix confirmado: +2 Martelos e +1 Pulso!');
       } else if (res.error) showToast(res.error);
       return;
@@ -450,7 +516,7 @@ function renderHud(): void {
     if (save.pulses <= 0) {
       const res = await runPixCheckout('solar_rescue_290');
       if (res.approved) {
-        applyOfferToSave('solar_rescue_290');
+        applyOfferToSave('solar_rescue_290', res.paymentId);
         showToast('Pix confirmado: +1 Pulso e +2 Martelos!');
       } else if (res.error) showToast(res.error);
       return;
@@ -464,7 +530,7 @@ function renderHud(): void {
     persistSave(save);
     audio.playPowerup();
     shakeTime = 0.2;
-    for (const b of removed) spawnBurst(b.x, b.y, PLANETS[b.tier]!.midColor, 12, b.radius * 2);
+    for (const b of removed) spawnBurst(b.x, b.y, PLANETS[b.tier]!.midColor, 10, b.radius * 2);
     renderHud();
   });
 
@@ -474,14 +540,13 @@ function renderHud(): void {
     shakeWorld(world);
     audio.playPowerup();
     if (navigator.vibrate) navigator.vibrate([25, 20, 25]);
-    shakeTime = 0.28;
+    shakeTime = 0.26;
     shakeCooldownSec = 12;
     renderHud();
   });
 
   uiRoot.querySelector('#btn-reset')?.addEventListener('click', () => {
-    world = createWorld(Date.now());
-    currentLevelNum = 1;
+    world = createWorld(Date.now(), save.level);
     hammerMode = false;
     renderHud();
   });
@@ -496,8 +561,7 @@ function getCanvasCoords(ev: PointerEvent): { x: number; y: number } {
 }
 
 canvas.addEventListener('pointermove', (ev) => {
-  const pt = getCanvasCoords(ev);
-  aimX = clampDropX(pt.x, world.currentTier);
+  aimX = clampDropX(getCanvasCoords(ev).x, world.currentTier);
 });
 
 canvas.addEventListener('pointerdown', (ev) => {
@@ -518,7 +582,7 @@ canvas.addEventListener('pointerdown', (ev) => {
           hammerMode = false;
           audio.playPowerup();
           shakeTime = 0.16;
-          spawnBurst(smashed.x, smashed.y, PLANETS[smashed.tier]!.midColor, 22, smashed.radius * 2.6);
+          spawnBurst(smashed.x, smashed.y, PLANETS[smashed.tier]!.midColor, 18, smashed.radius * 2.5);
           renderHud();
         }
         return;
@@ -530,146 +594,10 @@ canvas.addEventListener('pointerdown', (ev) => {
   if (dropCooldownSec <= 0 && !world.gameOver) {
     dropPlanet(world, aimX);
     audio.playDrop();
-    dropCooldownSec = 0.28;
+    dropCooldownSec = 0.26;
     renderHud();
   }
 });
-
-/** Desenha planeta vibrante com faixas, anéis, brilho solar e olhos reativos */
-function drawPlanet(x: number, y: number, tier: number, alpha = 1, body?: Body): void {
-  const def = PLANETS[tier]!;
-  ctx.save();
-  ctx.globalAlpha = alpha;
-
-  // Halo luminoso
-  ctx.beginPath();
-  ctx.arc(x, y, def.radius + (def.isStar ? 14 : 6), 0, Math.PI * 2);
-  ctx.fillStyle = def.glowColor;
-  ctx.fill();
-
-  // Gradiente esférico vibrante
-  const grad = ctx.createRadialGradient(
-    x - def.radius * 0.34,
-    y - def.radius * 0.34,
-    def.radius * 0.1,
-    x,
-    y,
-    def.radius,
-  );
-  grad.addColorStop(0, def.rimColor);
-  grad.addColorStop(0.52, def.midColor);
-  grad.addColorStop(1, def.coreColor);
-
-  ctx.beginPath();
-  ctx.arc(x, y, def.radius, 0, Math.PI * 2);
-  ctx.fillStyle = grad;
-  ctx.fill();
-
-  // Faixas planetárias ou continentes recortados dentro da esfera
-  if (def.stripeColor) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.fillStyle = def.stripeColor;
-    ctx.fillRect(x - def.radius, y - def.radius * 0.32, def.radius * 2, def.radius * 0.22);
-    ctx.fillRect(x - def.radius, y + def.radius * 0.2, def.radius * 2, def.radius * 0.18);
-    ctx.restore();
-  }
-
-  // Efeitos visuais da Skin equipada (Neon Cyber / Magma / Ouro Real / Cristal Prisma)
-  const skin = save.activeSkin;
-  if (skin === 'gold') {
-    const gGold = ctx.createRadialGradient(x - def.radius * 0.3, y - def.radius * 0.3, def.radius * 0.1, x, y, def.radius);
-    gGold.addColorStop(0, '#fef9c3');
-    gGold.addColorStop(0.55, '#facc15');
-    gGold.addColorStop(1, '#a16207');
-    ctx.beginPath();
-    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
-    ctx.fillStyle = gGold;
-    ctx.fill();
-  } else if (skin === 'magma') {
-    const gMag = ctx.createRadialGradient(x - def.radius * 0.25, y - def.radius * 0.25, def.radius * 0.1, x, y, def.radius);
-    gMag.addColorStop(0, '#fef08a');
-    gMag.addColorStop(0.5, '#f97316');
-    gMag.addColorStop(1, '#9f1239');
-    ctx.beginPath();
-    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
-    ctx.fillStyle = gMag;
-    ctx.fill();
-  } else if (skin === 'cyber') {
-    ctx.beginPath();
-    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
-    ctx.strokeStyle = '#22d3ee';
-    ctx.lineWidth = 3;
-    ctx.stroke();
-  } else if (skin === 'prism') {
-    ctx.beginPath();
-    const sides = 6;
-    for (let s = 0; s < sides; s++) {
-      const ang = (Math.PI * 2 * s) / sides - Math.PI / 6;
-      const vx = x + Math.cos(ang) * (def.radius - 1);
-      const vy = y + Math.sin(ang) * (def.radius - 1);
-      if (s === 0) ctx.moveTo(vx, vy);
-      else ctx.lineTo(vx, vy);
-    }
-    ctx.closePath();
-    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-    ctx.lineWidth = 2.5;
-    ctx.stroke();
-  }
-
-  // Brilho especular suave
-  ctx.beginPath();
-  ctx.ellipse(x - def.radius * 0.28, y - def.radius * 0.32, def.radius * 0.24, def.radius * 0.14, -0.5, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.45)';
-  ctx.fill();
-
-  // Anéis de Saturno
-  if (def.hasRing) {
-    ctx.beginPath();
-    ctx.ellipse(x, y, def.radius * 1.38, def.radius * 0.32, -0.22, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.85)';
-    ctx.lineWidth = 4.5;
-    ctx.stroke();
-  }
-
-  // Olhos expressivos que reagem ao perigo e dão vida aos planetas!
-  if (def.radius >= 20) {
-    const eyeSpread = def.radius * 0.27;
-    const eyeR = Math.max(2.6, def.radius * 0.095);
-    const lookX = body ? Math.max(-2, Math.min(2, body.vx * 0.015)) : 0;
-    const lookY = body ? Math.max(-2, Math.min(2, body.vy * 0.01)) : 0;
-    const panicking = Boolean(body && world.isDanger && body.y < BOARD.dangerLineY + 95);
-
-    for (const dir of [-1, 1]) {
-      const ex = x + dir * eyeSpread;
-      const ey = y - def.radius * 0.04;
-      ctx.beginPath();
-      ctx.arc(ex, ey, eyeR * (panicking ? 1.25 : 1), 0, Math.PI * 2);
-      ctx.fillStyle = '#0f172a';
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(ex + lookX * 0.4 + eyeR * 0.28, ey + lookY * 0.4 - eyeR * 0.25, eyeR * 0.38, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-    }
-
-    // Boca sorridente (ou "O" assustado perto da linha de perigo)
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = Math.max(1.8, def.radius * 0.05);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    if (panicking) {
-      ctx.arc(x, y + def.radius * 0.22, eyeR * 0.8, 0, Math.PI * 2);
-    } else {
-      ctx.arc(x, y + def.radius * 0.14, def.radius * 0.14, 0.15 * Math.PI, 0.85 * Math.PI);
-    }
-    ctx.stroke();
-  }
-
-  ctx.restore();
-}
 
 let lastTime = performance.now();
 let prevShakeInt = 0;
@@ -699,8 +627,8 @@ function loop(now: number): void {
       const def = PLANETS[ev.newTier]!;
       audio.playMerge(ev.newTier, ev.combo);
       if (navigator.vibrate) navigator.vibrate(ev.newTier >= 5 ? [20, 20, 35] : 14);
-      shakeTime = ev.newTier >= 5 ? 0.18 : 0.09;
-      spawnBurst(ev.x, ev.y, def.midColor, 16 + ev.newTier * 2, def.radius * 2.5);
+      shakeTime = ev.newTier >= 5 ? 0.16 : 0.08;
+      spawnBurst(ev.x, ev.y, def.midColor, 14 + ev.newTier, def.radius * 2.4);
       floats.push({
         x: ev.x,
         y: ev.y - 10,
@@ -712,26 +640,28 @@ function loop(now: number): void {
 
       if (world.score > save.bestScore) {
         save.bestScore = world.score;
-        persistSave(save);
       }
 
-      // Verifica mudança de Nível Cósmico!
-      const newLvl = getLevelForScore(world.score);
-      if (newLvl.level > currentLevelNum) {
-        currentLevelNum = newLvl.level;
-        levelFlashAlpha = 0.55;
-        levelBannerText = `NÍVEL ${newLvl.level} · ${newLvl.name}`;
-        levelBannerSub = newLvl.rewardGems > 0 ? `+${newLvl.rewardGems} GEMAS DE BÔNUS!` : 'NOVA GALÁXIA!';
-        levelBannerTimer = 2.4;
-        if (newLvl.rewardGems > 0) {
-          save.gems += newLvl.rewardGems;
-          persistSave(save);
-        }
+      // Verifica avanço nos 300 níveis!
+      const curCfg = getLevelConfig(world.level);
+      if (world.score >= curCfg.targetScore && world.level < MAX_LEVEL) {
+        world.level += 1;
+        save.level = Math.max(save.level, world.level);
+        save.gems += curCfg.rewardGems;
+        const nextCfg = getLevelConfig(world.level);
+        const eraChanged = nextCfg.era.eraIndex !== curCfg.era.eraIndex;
+        levelFlashAlpha = eraChanged ? 0.65 : 0.4;
+        levelBannerText = `NÍVEL ${nextCfg.level}/300 · ${nextCfg.era.name.toUpperCase()}`;
+        levelBannerSub = eraChanged
+          ? `NOVA ERA E NOVO FORMATO! +${curCfg.rewardGems} GEMAS`
+          : `+${curCfg.rewardGems} GEMAS DE BÔNUS`;
+        levelBannerTimer = 2.3;
         audio.playLevelUp();
         if (navigator.vibrate) navigator.vibrate([25, 25, 45]);
-        spawnBurst(BOARD.width / 2, BOARD.height * 0.38, newLvl.accent, 36, 170);
+        spawnBurst(BOARD.width / 2, BOARD.height * 0.36, nextCfg.era.accent, 28, 165);
       }
 
+      persistSave(save);
       renderHud();
     } else if (ev.type === 'gameover') {
       if (world.score > save.bestScore) {
@@ -743,51 +673,17 @@ function loop(now: number): void {
     }
   }
 
-  const lvl = getLevelForScore(world.score);
+  const style = getActiveVisualStyle();
 
-  // Render Canvas 2D colorido por nível
   ctx.save();
   if (shakeTime > 0) {
-    ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+    ctx.translate((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7);
   }
 
-  // 1. Fundo de nebulosa gradiente do nível atual
-  const bgGrad = ctx.createLinearGradient(0, 0, 0, BOARD.height);
-  bgGrad.addColorStop(0, lvl.bgTop);
-  bgGrad.addColorStop(1, lvl.bgBottom);
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, BOARD.width, BOARD.height);
+  // 1. Cenário dinâmico (sem flocos de neve)
+  drawCosmicScene(ctx, style, now);
 
-  // Nebulosas pulsantes em movimento
-  const nebX1 = BOARD.width * 0.25 + Math.sin(now / 1800) * 35;
-  const nebY1 = BOARD.height * 0.3 + Math.cos(now / 2100) * 28;
-  const neb1 = ctx.createRadialGradient(nebX1, nebY1, 10, nebX1, nebY1, 190);
-  neb1.addColorStop(0, lvl.nebulaA);
-  neb1.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = neb1;
-  ctx.fillRect(0, 0, BOARD.width, BOARD.height);
-
-  const nebX2 = BOARD.width * 0.78 + Math.cos(now / 1600) * 30;
-  const nebY2 = BOARD.height * 0.72 + Math.sin(now / 1900) * 30;
-  const neb2 = ctx.createRadialGradient(nebX2, nebY2, 10, nebX2, nebY2, 200);
-  neb2.addColorStop(0, lvl.nebulaB);
-  neb2.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = neb2;
-  ctx.fillRect(0, 0, BOARD.width, BOARD.height);
-
-  // 2. Anéis orbitais sutis no fundo (sem pontinhos caindo tipo neve)
-  ctx.save();
-  ctx.strokeStyle = lvl.accent;
-  ctx.globalAlpha = 0.08;
-  ctx.lineWidth = 1.2;
-  for (const r of [110, 185, 265]) {
-    ctx.beginPath();
-    ctx.arc(BOARD.width / 2, BOARD.height * 0.56, r, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 3. Linha de perigo no topo
+  // 2. Linha de perigo
   ctx.save();
   ctx.setLineDash([7, 7]);
   ctx.strokeStyle = world.isDanger ? 'rgba(244, 63, 94, 0.98)' : 'rgba(255, 255, 255, 0.22)';
@@ -798,26 +694,26 @@ function loop(now: number): void {
   ctx.stroke();
   ctx.restore();
 
-  // 4. Guia de mira luminosa + planeta pronto para soltar
+  // 3. Mira e peça pronta para soltar
   if (!world.gameOver && !hammerMode) {
     const px = clampDropX(aimX, world.currentTier);
-    ctx.strokeStyle = lvl.accent;
-    ctx.globalAlpha = 0.28;
+    ctx.strokeStyle = style.accent;
+    ctx.globalAlpha = 0.26;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(px, BOARD.dropY);
     ctx.lineTo(px, BOARD.height - BOARD.wallPad);
     ctx.stroke();
     ctx.globalAlpha = 1;
-    drawPlanet(px, BOARD.dropY, world.currentTier, dropCooldownSec > 0 ? 0.45 : 0.98);
+    drawStyledPlanet(ctx, px, BOARD.dropY, world.currentTier, style, now, false, dropCooldownSec > 0 ? 0.45 : 0.98);
   }
 
-  // 5. Planetas físicos
+  // 4. Peças físicas com formato dinâmico
   for (const b of world.bodies) {
-    drawPlanet(b.x, b.y, b.tier, 1, b);
+    drawStyledPlanet(ctx, b.x, b.y, b.tier, style, now, world.isDanger, 1, b);
   }
 
-  // 6. Ondas de choque
+  // 5. Ondas de choque
   for (let i = shockwaves.length - 1; i >= 0; i--) {
     const sw = shockwaves[i]!;
     sw.r += (sw.maxR - sw.r) * 0.22;
@@ -830,12 +726,12 @@ function loop(now: number): void {
     ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
     ctx.strokeStyle = sw.color;
     ctx.globalAlpha = Math.max(0, sw.alpha);
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 3.2;
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
 
-  // 7. Partículas
+  // 6. Partículas (limitadas a 60 para 60fps liso em celulares de entrada)
   for (let i = particles.length - 1; i >= 0; i--) {
     const p = particles[i]!;
     p.x += p.vx * dt;
@@ -853,10 +749,10 @@ function loop(now: number): void {
     ctx.globalAlpha = 1;
   }
 
-  // 8. Textos flutuantes
+  // 7. Textos flutuantes
   for (let i = floats.length - 1; i >= 0; i--) {
     const f = floats[i]!;
-    f.y -= 52 * dt;
+    f.y -= 50 * dt;
     f.alpha -= dt * 1.5;
     if (f.alpha <= 0) {
       floats.splice(i, 1);
@@ -870,30 +766,29 @@ function loop(now: number): void {
     ctx.globalAlpha = 1;
   }
 
-  // 9. Flash e Banner de Novo Nível
+  // 8. Flash e Banner de Nível
   if (levelFlashAlpha > 0.01) {
-    ctx.fillStyle = lvl.accent;
-    ctx.globalAlpha = levelFlashAlpha * 0.45;
+    ctx.fillStyle = style.accent;
+    ctx.globalAlpha = levelFlashAlpha * 0.42;
     ctx.fillRect(0, 0, BOARD.width, BOARD.height);
     ctx.globalAlpha = 1;
   }
 
   if (levelBannerTimer > 0) {
-    const alpha = Math.min(1, levelBannerTimer * 1.4);
     ctx.save();
-    ctx.globalAlpha = alpha;
-    ctx.fillStyle = 'rgba(7, 10, 20, 0.85)';
-    ctx.fillRect(24, BOARD.height * 0.32, BOARD.width - 48, 72);
-    ctx.strokeStyle = lvl.accent;
+    ctx.globalAlpha = Math.min(1, levelBannerTimer * 1.4);
+    ctx.fillStyle = 'rgba(7, 10, 20, 0.88)';
+    ctx.fillRect(20, BOARD.height * 0.32, BOARD.width - 40, 72);
+    ctx.strokeStyle = style.accent;
     ctx.lineWidth = 2;
-    ctx.strokeRect(24, BOARD.height * 0.32, BOARD.width - 48, 72);
-    ctx.font = '800 20px "Space Grotesk", system-ui, sans-serif';
+    ctx.strokeRect(20, BOARD.height * 0.32, BOARD.width - 40, 72);
+    ctx.font = '800 18px "Space Grotesk", system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = lvl.accent;
-    ctx.fillText(levelBannerText, BOARD.width / 2, BOARD.height * 0.32 + 32);
-    ctx.font = '700 12px "Inter", system-ui, sans-serif';
+    ctx.fillStyle = style.accent;
+    ctx.fillText(levelBannerText, BOARD.width / 2, BOARD.height * 0.32 + 31);
+    ctx.font = '700 11.5px "Inter", system-ui, sans-serif';
     ctx.fillStyle = '#f8fafc';
-    ctx.fillText(levelBannerSub, BOARD.width / 2, BOARD.height * 0.32 + 54);
+    ctx.fillText(levelBannerSub, BOARD.width / 2, BOARD.height * 0.32 + 53);
     ctx.restore();
   }
 

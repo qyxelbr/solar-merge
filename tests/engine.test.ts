@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CUSTOM_CATALOG, getCatalogByCategory } from '../src/meta/catalog.ts';
 import {
   clearSmallPlanets,
   createWorld,
@@ -8,6 +9,7 @@ import {
   smashPlanetById,
   stepWorld,
 } from '../src/sim/engine.ts';
+import { MAX_LEVEL, getLevelConfig } from '../src/sim/progression.ts';
 
 describe('SOLAR MERGE engine', () => {
   it('funde dois planetas de mesmo tier ao colidir e incrementa pontuação', () => {
@@ -45,5 +47,24 @@ describe('SOLAR MERGE engine', () => {
     w.gameOver = true;
     reviveWorld(w);
     expect(w.gameOver).toBe(false);
+  });
+
+  it('suporta 300 níveis com dificuldade progressiva justa e 120 customizações', () => {
+    const l1 = getLevelConfig(1);
+    const l150 = getLevelConfig(150);
+    const l300 = getLevelConfig(MAX_LEVEL);
+
+    expect(l1.level).toBe(1);
+    expect(l300.level).toBe(300);
+    expect(l300.targetScore).toBeGreaterThan(l150.targetScore);
+    expect(l300.gravityScale).toBeGreaterThan(l1.gravityScale);
+    expect(l300.gravityScale).toBeLessThanOrEqual(1.4); // desafiador sem ficar impossível
+    expect(l1.era.shape).not.toBe(l300.era.shape);
+
+    expect(CUSTOM_CATALOG.length).toBe(120);
+    expect(getCatalogByCategory('skin').length).toBe(30);
+    expect(getCatalogByCategory('shape').length).toBe(30);
+    expect(getCatalogByCategory('scene').length).toBe(30);
+    expect(getCatalogByCategory('fx').length).toBe(30);
   });
 });
