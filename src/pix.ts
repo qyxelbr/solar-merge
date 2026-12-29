@@ -70,7 +70,27 @@ export async function checkPendingPixRecovery(): Promise<string | null> {
   return null;
 }
 
-export async function runPixCheckout(offerId: string): Promise<{ approved: boolean; error?: string }> {
+export async function restorePixByPaymentId(
+  paymentId: string,
+): Promise<{ ok: boolean; offerId?: string; message: string }> {
+  const clean = paymentId.replace(/\D/g, '');
+  if (!clean) return { ok: false, message: 'Digite o número da transação Pix do Mercado Pago.' };
+  try {
+    const r = await fetch(`/api/pix/status?id=${encodeURIComponent(clean)}`);
+    if (!r.ok) return { ok: false, message: 'Transação não encontrada.' };
+    const data = (await r.json()) as { status?: string; offerId?: string };
+    if (data.status === 'approved' && data.offerId) {
+      return { ok: true, offerId: data.offerId, message: 'Compra restaurada com sucesso!' };
+    }
+    return { ok: false, message: `Status da transação: ${data.status ?? 'pendente'}.` };
+  } catch {
+    return { ok: false, message: 'Erro de conexão ao consultar Mercado Pago.' };
+  }
+}
+
+export async function runPixCheckout(
+  offerId: string,
+): Promise<{ approved: boolean; paymentId?: string; error?: string }> {
   const offer = getSolarOffer(offerId);
   if (!offer) return { approved: false, error: 'Oferta inválida' };
 
@@ -217,7 +237,7 @@ export async function runPixCheckout(offerId: string): Promise<{ approved: boole
       const timer = window.setInterval(() => void checkNow(false), 1500);
     });
 
-    return { approved };
+    return { approved, paymentId: pix.paymentId };
   } catch {
     loading.remove();
     return { approved: false, error: 'Sem conexão com o servidor Pix.' };

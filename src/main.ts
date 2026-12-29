@@ -2,8 +2,8 @@
 
 import './styles.css';
 import { SolarAudio } from './audio.ts';
-import { SOLAR_OFFERS, getSolarOffer } from './meta/offers.ts';
-import { checkPendingPixRecovery, runPixCheckout } from './pix.ts';
+import { SOLAR_OFFERS, SOLAR_SKINS, getSolarOffer, type SkinId } from './meta/offers.ts';
+import { checkPendingPixRecovery, restorePixByPaymentId, runPixCheckout } from './pix.ts';
 import {
   clampDropX,
   clearSmallPlanets,
@@ -24,6 +24,9 @@ interface SaveData {
   gems: number;
   hammers: number;
   pulses: number;
+  ownedSkins: SkinId[];
+  activeSkin: SkinId;
+  restoredPaymentIds: string[];
 }
 
 interface Particle {
@@ -54,14 +57,6 @@ interface FloatText {
   size: number;
 }
 
-interface Star {
-  x: number;
-  y: number;
-  speed: number;
-  size: number;
-  phase: number;
-}
-
 const SAVE_KEY = 'solar_merge_profile_v1';
 
 function loadSave(): SaveData {
@@ -74,12 +69,23 @@ function loadSave(): SaveData {
         gems: parsed.gems ?? 30,
         hammers: parsed.hammers ?? 1,
         pulses: parsed.pulses ?? 1,
+        ownedSkins: Array.isArray(parsed.ownedSkins) && parsed.ownedSkins.length > 0 ? parsed.ownedSkins : ['classic'],
+        activeSkin: parsed.activeSkin ?? 'classic',
+        restoredPaymentIds: Array.isArray(parsed.restoredPaymentIds) ? parsed.restoredPaymentIds : [],
       };
     }
   } catch {
     // Fallback
   }
-  return { bestScore: 0, gems: 30, hammers: 1, pulses: 1 };
+  return {
+    bestScore: 0,
+    gems: 30,
+    hammers: 1,
+    pulses: 1,
+    ownedSkins: ['classic'],
+    activeSkin: 'classic',
+    restoredPaymentIds: [],
+  };
 }
 
 function persistSave(data: SaveData): void {
@@ -116,15 +122,6 @@ let particles: Particle[] = [];
 let shockwaves: Shockwave[] = [];
 let floats: FloatText[] = [];
 
-// Campo estelar dinâmico animado em paralaxe
-const stars: Star[] = Array.from({ length: 42 }, (_, i) => ({
-  x: ((i * 67) % 100) * (BOARD.width / 100),
-  y: ((i * 39) % 100) * (BOARD.height / 100),
-  speed: 14 + (i % 5) * 9,
-  size: 1.2 + (i % 3) * 0.9,
-  phase: i * 0.8,
-}));
-
 function showToast(msg: string): void {
   const el = document.createElement('div');
   el.className = 'toast';
@@ -150,17 +147,123 @@ function spawnBurst(x: number, y: number, color: string, count: number, maxR: nu
   }
 }
 
-function applyOfferToSave(offerId: string): void {
+function applyOfferToSave(offerId: string, paymentId?: string): void {
   const offer = getSolarOffer(offerId);
   if (!offer) return;
+  if (paymentId && save.restoredPaymentIds.includes(paymentId)) {
+    return;
+  }
   save.gems += offer.gems;
   save.hammers += offer.hammers;
   save.pulses += offer.pulses;
+  if (offer.unlocksSkin) {
+    if (!save.ownedSkins.includes(offer.unlocksSkin)) {
+      save.ownedSkins.push(offer.unlocksSkin);
+    }
+    save.activeSkin = offer.unlocksSkin;
+  }
+  if (paymentId) {
+    save.restoredPaymentIds.push(paymentId);
+  }
   persistSave(save);
   renderHud();
 }
 
+function openSkinsModal(): void {
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+
+  const renderSkins = () => {
+    modal.innerHTML = `
+      <div class="modal-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;font-family:var(--display);font-size:19px;">Skins & Visual</h3>
+          <button id="sm-skins-close" class="btn" style="padding:6px 10px;">Fechar</button>
+        </div>
+        <div class="small-muted" style="margin-bottom:10px;">Personalize seus planetas com efeitos exclusivos (desbloqueio permanente).</div>
+        ${SOLAR_SKINS.map((s) => {
+          const owned = save.ownedSkins.includes(s.id);
+          const active = save.activeSkin === s.id;
+          return `
+            <div class="offer-row ${active ? 'best' : ''}">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="width:28px;height:28px;border-radius:50%;background:radial-gradient(circle at 30% 30%, ${s.accentColor}, ${s.previewColor});box-shadow:0 0 12px ${s.previewColor};flex-shrink:0;"></span>
+                <div>
+                  <div style="font-weight:700;font-size:13px;">${s.name} ${active ? '<span class="badge">ATIVA</span>' : ''}</div>
+                  <div class="small-muted" style="font-size:11px;">${s.description}</div>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;flex-shrink:0;">
+                ${
+                  owned
+                    ? `<button class="btn sm-equip" data-skin="${s.id}" style="padding:7px 10px;font-size:11.5px;">${active ? 'Equipada' : 'Equipar'}</button>`
+                    : `
+                      <button class="btn btn-primary sm-buy-skin-pix" data-offer="${s.offerId}" style="padding:7px 10px;font-size:11.5px;">Pix ${s.priceDisplay}</button>
+                      <button class="btn sm-buy-skin-gem" data-skin="${s.id}" style="padding:5px 8px;font-size:10.5px;">${s.gemCost} Gemas</button>
+                    `
+                }
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    modal.querySelector('#sm-skins-close')?.addEventListener('click', () => modal.remove());
+
+    modal.querySelectorAll('.sm-equip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const skinId = (btn as HTMLElement).dataset.skin as SkinId;
+        save.activeSkin = skinId;
+        persistSave(save);
+        renderHud();
+        renderSkins();
+        showToast('Skin equipada!');
+      });
+    });
+
+    modal.querySelectorAll('.sm-buy-skin-gem').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const skinId = (btn as HTMLElement).dataset.skin as SkinId;
+        const skin = SOLAR_SKINS.find((x) => x.id === skinId);
+        if (!skin) return;
+        if (save.gems < skin.gemCost) {
+          showToast(`Faltam ${skin.gemCost - save.gems} gemas! Compre via Pix na hora.`);
+          return;
+        }
+        save.gems -= skin.gemCost;
+        if (!save.ownedSkins.includes(skin.id)) save.ownedSkins.push(skin.id);
+        save.activeSkin = skin.id;
+        persistSave(save);
+        audio.playLevelUp();
+        renderHud();
+        renderSkins();
+        showToast(`Skin ${skin.name} desbloqueada!`);
+      });
+    });
+
+    modal.querySelectorAll('.sm-buy-skin-pix').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const offerId = (btn as HTMLElement).dataset.offer!;
+        modal.remove();
+        const res = await runPixCheckout(offerId);
+        if (res.approved) {
+          applyOfferToSave(offerId, res.paymentId);
+          audio.playLevelUp();
+          showToast(`Pix confirmado! Skin equipada (Recibo #${res.paymentId ?? ''})`);
+        } else if (res.error) {
+          showToast(res.error);
+        }
+      });
+    });
+  };
+
+  document.body.appendChild(modal);
+  renderSkins();
+}
+
 function openShopModal(): void {
+  const packOffers = SOLAR_OFFERS.filter((o) => !o.id.startsWith('skin_'));
   const modal = document.createElement('div');
   modal.className = 'modal';
   modal.innerHTML = `
@@ -169,8 +272,9 @@ function openShopModal(): void {
         <h3 style="margin:0;font-family:var(--display);font-size:19px;">Loja · Pix Instantâneo</h3>
         <button id="sm-shop-close" class="btn" style="padding:6px 10px;">Fechar</button>
       </div>
-      ${SOLAR_OFFERS.map(
-        (o) => `
+      ${packOffers
+        .map(
+          (o) => `
         <div class="offer-row ${o.isBest ? 'best' : ''}">
           <div>
             ${o.badge ? `<span class="badge gold">${o.badge}</span>` : ''}
@@ -180,7 +284,15 @@ function openShopModal(): void {
           <button class="btn btn-primary sm-buy" data-id="${o.id}" style="width:auto;padding:9px 12px;font-size:12.5px;flex-shrink:0;">${o.priceDisplay}</button>
         </div>
       `,
-      ).join('')}
+        )
+        .join('')}
+      <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);text-align:left;">
+        <div class="small-muted" style="margin-bottom:6px;">Trocou de celular ou navegador? Restaure pelo nº da transação Pix:</div>
+        <div style="display:flex;gap:6px;">
+          <input id="sm-restore-id" type="text" placeholder="Ex: 196829341111" style="flex:1;background:#070a14;color:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:8px 10px;font-size:12px;" />
+          <button id="sm-restore-btn" class="btn" style="padding:8px 12px;">Restaurar</button>
+        </div>
+      </div>
     </div>
   `;
   document.body.appendChild(modal);
@@ -192,12 +304,25 @@ function openShopModal(): void {
       modal.remove();
       const res = await runPixCheckout(id);
       if (res.approved) {
-        applyOfferToSave(id);
-        showToast('Pix confirmado! Itens liberados na hora.');
+        applyOfferToSave(id, res.paymentId);
+        showToast(`Pix confirmado! Recibo #${res.paymentId ?? ''}`);
       } else if (res.error) {
         showToast(res.error);
       }
     });
+  });
+
+  modal.querySelector('#sm-restore-btn')?.addEventListener('click', async () => {
+    const input = modal.querySelector('#sm-restore-id') as HTMLInputElement | null;
+    const pid = input?.value.trim() ?? '';
+    const r = await restorePixByPaymentId(pid);
+    if (r.ok && r.offerId) {
+      applyOfferToSave(r.offerId, pid.replace(/\D/g, ''));
+      modal.remove();
+      showToast(r.message);
+    } else {
+      showToast(r.message);
+    }
   });
 }
 
@@ -291,6 +416,7 @@ function renderHud(): void {
       </div>
       <div class="pill-row">
         <span class="pill cyan">${save.gems} Gemas</span>
+        <button id="btn-skins" class="btn" style="padding:6px 10px;">Skins</button>
         <button id="btn-shop" class="btn" style="padding:6px 11px;border-color:rgba(250,204,21,0.45);color:var(--gold);">Loja Pix</button>
       </div>
     </div>
@@ -304,6 +430,7 @@ function renderHud(): void {
   `;
 
   uiRoot.querySelector('#btn-shop')?.addEventListener('click', openShopModal);
+  uiRoot.querySelector('#btn-skins')?.addEventListener('click', openSkinsModal);
 
   uiRoot.querySelector('#btn-hammer')?.addEventListener('click', async () => {
     if (save.hammers <= 0) {
@@ -448,6 +575,48 @@ function drawPlanet(x: number, y: number, tier: number, alpha = 1, body?: Body):
     ctx.fillRect(x - def.radius, y - def.radius * 0.32, def.radius * 2, def.radius * 0.22);
     ctx.fillRect(x - def.radius, y + def.radius * 0.2, def.radius * 2, def.radius * 0.18);
     ctx.restore();
+  }
+
+  // Efeitos visuais da Skin equipada (Neon Cyber / Magma / Ouro Real / Cristal Prisma)
+  const skin = save.activeSkin;
+  if (skin === 'gold') {
+    const gGold = ctx.createRadialGradient(x - def.radius * 0.3, y - def.radius * 0.3, def.radius * 0.1, x, y, def.radius);
+    gGold.addColorStop(0, '#fef9c3');
+    gGold.addColorStop(0.55, '#facc15');
+    gGold.addColorStop(1, '#a16207');
+    ctx.beginPath();
+    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
+    ctx.fillStyle = gGold;
+    ctx.fill();
+  } else if (skin === 'magma') {
+    const gMag = ctx.createRadialGradient(x - def.radius * 0.25, y - def.radius * 0.25, def.radius * 0.1, x, y, def.radius);
+    gMag.addColorStop(0, '#fef08a');
+    gMag.addColorStop(0.5, '#f97316');
+    gMag.addColorStop(1, '#9f1239');
+    ctx.beginPath();
+    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
+    ctx.fillStyle = gMag;
+    ctx.fill();
+  } else if (skin === 'cyber') {
+    ctx.beginPath();
+    ctx.arc(x, y, def.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = '#22d3ee';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  } else if (skin === 'prism') {
+    ctx.beginPath();
+    const sides = 6;
+    for (let s = 0; s < sides; s++) {
+      const ang = (Math.PI * 2 * s) / sides - Math.PI / 6;
+      const vx = x + Math.cos(ang) * (def.radius - 1);
+      const vy = y + Math.sin(ang) * (def.radius - 1);
+      if (s === 0) ctx.moveTo(vx, vy);
+      else ctx.lineTo(vx, vy);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
   }
 
   // Brilho especular suave
@@ -606,18 +775,17 @@ function loop(now: number): void {
   ctx.fillStyle = neb2;
   ctx.fillRect(0, 0, BOARD.width, BOARD.height);
 
-  // 2. Estrelas dinâmicas
-  for (const s of stars) {
-    s.y += s.speed * dt * (1 + (lvl.level - 1) * 0.25);
-    if (s.y > BOARD.height) s.y = -4;
-    const twinkle = 0.35 + 0.55 * Math.abs(Math.sin(now / 600 + s.phase));
-    ctx.globalAlpha = twinkle;
-    ctx.fillStyle = lvl.starColor;
+  // 2. Anéis orbitais sutis no fundo (sem pontinhos caindo tipo neve)
+  ctx.save();
+  ctx.strokeStyle = lvl.accent;
+  ctx.globalAlpha = 0.08;
+  ctx.lineWidth = 1.2;
+  for (const r of [110, 185, 265]) {
     ctx.beginPath();
-    ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(BOARD.width / 2, BOARD.height * 0.56, r, 0, Math.PI * 2);
+    ctx.stroke();
   }
-  ctx.globalAlpha = 1;
+  ctx.restore();
 
   // 3. Linha de perigo no topo
   ctx.save();

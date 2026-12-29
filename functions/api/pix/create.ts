@@ -7,7 +7,11 @@ interface Env {
 const PRICES: Record<string, { title: string; amount: number }> = {
   solar_rescue_290: { title: 'SOLAR MERGE - Resgate Solar (2 Martelos + 1 Pulso + 60 Gemas)', amount: 2.9 },
   solar_pack_990: { title: 'SOLAR MERGE - Arsenal Cósmico (6 Martelos + 4 Pulsos)', amount: 9.9 },
-  solar_vip_1990: { title: 'SOLAR MERGE - Mestre do Sol VIP (15 Martelos + 10 Pulsos)', amount: 19.9 },
+  solar_vip_1990: { title: 'SOLAR MERGE - Mestre do Sol VIP (15 Martelos + 10 Pulsos + Skin Ouro)', amount: 19.9 },
+  skin_cyber_490: { title: 'SOLAR MERGE - Skin Neon Cyber', amount: 4.9 },
+  skin_magma_490: { title: 'SOLAR MERGE - Skin Magma Vulcânico', amount: 4.9 },
+  skin_gold_790: { title: 'SOLAR MERGE - Skin Ouro Real', amount: 7.9 },
+  skin_prism_990: { title: 'SOLAR MERGE - Skin Cristal Prisma', amount: 9.9 },
 };
 
 function json(body: unknown, status = 200): Response {
