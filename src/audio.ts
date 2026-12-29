@@ -37,6 +37,15 @@ export class SolarAudio {
     this.tone(783.99, 'sine', 0.16, 0.18, now + 0.05);
   }
 
+  playLevelUp(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.tone(392, 'triangle', 0.12, 0.18, now);
+    this.tone(523.25, 'triangle', 0.12, 0.18, now + 0.07);
+    this.tone(659.25, 'sine', 0.14, 0.2, now + 0.14);
+    this.tone(1046.5, 'sine', 0.3, 0.22, now + 0.21);
+  }
+
   private tone(freq: number, type: OscillatorType, dur: number, vol: number, start: number): void {
     if (!this.ctx) return;
     const osc = this.ctx.createOscillator();

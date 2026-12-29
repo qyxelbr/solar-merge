@@ -1,9 +1,9 @@
-/* Design moderno e clean — SOLAR MERGE (zero emojis, mobile-first 60fps) */
+/* Design vibrante, interativo e responsivo — SOLAR MERGE (cabe 100% na tela em PC e celular) */
 
 :root {
   --bg: #070a14;
-  --surface: rgba(13, 18, 32, 0.92);
-  --border: rgba(255, 255, 255, 0.1);
+  --surface: rgba(13, 18, 34, 0.92);
+  --border: rgba(255, 255, 255, 0.12);
   --gold: #facc15;
   --cyan: #38bdf8;
   --danger: #f43f5e;
@@ -27,7 +27,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: radial-gradient(circle at top, #10172a 0%, #070a14 70%);
+  background: radial-gradient(circle at top, #131b35 0%, #060912 75%);
   color: var(--text);
   font-family: var(--body);
   touch-action: none;
@@ -36,25 +36,29 @@ body {
 #game-wrap {
   position: relative;
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   max-width: 440px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 10px 14px;
+  gap: 6px;
+  padding: 8px 10px 10px;
 }
 
 #game-canvas {
-  width: 100%;
-  max-width: 400px;
-  aspect-ratio: 400 / 580;
+  width: auto;
+  max-width: 100%;
+  height: 100%;
+  max-height: calc(100dvh - 152px);
+  aspect-ratio: 400 / 540;
   border-radius: 18px;
-  border: 1px solid rgba(56, 189, 248, 0.28);
+  border: 2px solid rgba(56, 189, 248, 0.35);
   background: #090e1c;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65);
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.65);
   touch-action: none;
+  transition: border-color 0.4s ease, box-shadow 0.4s ease;
 }
 
 #ui-root {
@@ -62,7 +66,8 @@ body {
   max-width: 400px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .hud-top {
@@ -80,7 +85,7 @@ body {
 
 .score-val {
   font-family: var(--display);
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 800;
   line-height: 1;
 }
@@ -90,6 +95,49 @@ body {
   color: var(--muted);
   font-weight: 600;
   margin-top: 2px;
+}
+
+.level-bar-wrap {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.level-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.level-track {
+  flex: 1;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.level-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease, background 0.4s ease;
+}
+
+.evo-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(10, 14, 28, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+
+.evo-dot {
+  border-radius: 50%;
+  transition: transform 0.2s ease, opacity 0.2s ease;
 }
 
 .pill-row {
@@ -102,8 +150,8 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: 6px 11px;
-  font-size: 12.5px;
+  padding: 5px 10px;
+  font-size: 12px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -115,33 +163,34 @@ body {
 
 .power-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
   width: 100%;
 }
 
 .btn {
   border: none;
-  border-radius: 12px;
-  padding: 10px 10px;
+  border-radius: 11px;
+  padding: 9px 6px;
   font-family: var(--body);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
   transition: transform 0.08s ease;
 }
 
-.btn:active { transform: scale(0.97); }
+.btn:active { transform: scale(0.96); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.active-tool {
   border-color: var(--gold);
-  background: rgba(250, 204, 21, 0.16);
+  background: rgba(250, 204, 21, 0.18);
   color: var(--gold);
 }
 
@@ -150,9 +199,9 @@ body {
   background: linear-gradient(180deg, #fcd34d 0%, #f59e0b 100%);
   color: #070a14;
   font-family: var(--display);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 800;
-  padding: 13px;
+  padding: 12px;
   border: none;
 }
 

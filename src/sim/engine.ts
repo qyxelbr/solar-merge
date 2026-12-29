@@ -143,6 +143,15 @@ export function clearSmallPlanets(world: SolarWorld): Body[] {
   return removed;
 }
 
+/** Poder interativo Agitar: aplica impulso caótico nos planetas para destravar fusões em cadeia */
+export function shakeWorld(world: SolarWorld): void {
+  if (world.gameOver) return;
+  for (const b of world.bodies) {
+    b.vx += (nextRand(world) - 0.5) * 420;
+    b.vy -= 180 + nextRand(world) * 190;
+  }
+}
+
 /** Revive Anti-Transbordo: remove os planetas mais altos e retoma a partida */
 export function reviveWorld(world: SolarWorld): Body[] {
   const sorted = [...world.bodies].sort((a, b) => a.y - b.y);
