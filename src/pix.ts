@@ -1,0 +1,225 @@
+// Checkout Pix blindado para WebViews (Instagram/Facebook/Chrome) com recuperação automática
+
+import { getSolarOffer } from './meta/offers.ts';
+
+const PENDING_KEY = 'solar_merge_pending_pix';
+
+interface PendingPix {
+  paymentId: string;
+  offerId: string;
+  createdAtMs: number;
+}
+
+export async function copyPixReliably(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback WebView
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
+    ta.style.opacity = '0.01';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function checkPendingPixRecovery(): Promise<string | null> {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(PENDING_KEY);
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const pending = JSON.parse(raw) as PendingPix;
+    if (!pending.paymentId || Date.now() - pending.createdAtMs > 35 * 60_000) {
+      localStorage.removeItem(PENDING_KEY);
+      return null;
+    }
+    const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
+    if (!r.ok) return null;
+    const data = (await r.json()) as { status?: string };
+    if (data.status === 'approved') {
+      localStorage.removeItem(PENDING_KEY);
+      return pending.offerId;
+    }
+    if (data.status === 'rejected' || data.status === 'cancelled') {
+      localStorage.removeItem(PENDING_KEY);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export async function runPixCheckout(offerId: string): Promise<{ approved: boolean; error?: string }> {
+  const offer = getSolarOffer(offerId);
+  if (!offer) return { approved: false, error: 'Oferta inválida' };
+
+  const loading = document.createElement('div');
+  loading.className = 'modal';
+  loading.innerHTML = `
+    <div class="modal-box">
+      <span class="badge">Pix Instantâneo</span>
+      <h3 style="margin:12px 0 4px;font-family:var(--display);">Gerando Pix...</h3>
+      <div style="font-size:22px;font-weight:800;color:var(--gold);">${offer.priceDisplay}</div>
+      <p class="small-muted" style="margin-top:8px;">Conectando ao Mercado Pago</p>
+    </div>
+  `;
+  document.body.appendChild(loading);
+
+  try {
+    const res = await fetch('/api/pix/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offerId }),
+    });
+    loading.remove();
+
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      return { approved: false, error: err.error ?? 'Erro ao gerar Pix' };
+    }
+
+    const pix = (await res.json()) as {
+      paymentId: string;
+      qrCode: string;
+      qrCodeBase64: string;
+      ticketUrl?: string;
+    };
+
+    try {
+      localStorage.setItem(
+        PENDING_KEY,
+        JSON.stringify({ paymentId: pix.paymentId, offerId, createdAtMs: Date.now() }),
+      );
+    } catch {
+      // Ignora
+    }
+
+    const approved = await new Promise<boolean>((resolve) => {
+      const modal = document.createElement('div');
+      modal.className = 'modal';
+      let done = false;
+
+      const finish = (ok: boolean) => {
+        if (done) return;
+        done = true;
+        window.clearInterval(timer);
+        window.removeEventListener('focus', onReturn);
+        document.removeEventListener('visibilitychange', onVis);
+        modal.remove();
+        if (ok) {
+          try {
+            localStorage.removeItem(PENDING_KEY);
+          } catch {
+            // Ignora
+          }
+        }
+        resolve(ok);
+      };
+
+      const checkNow = async (manual = false) => {
+        const msg = modal.querySelector('#sm-pix-msg');
+        if (manual && msg) msg.textContent = 'Verificando confirmação no Mercado Pago...';
+        try {
+          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
+          if (!r.ok) return;
+          const d = (await r.json()) as { status?: string };
+          if (d.status === 'approved') finish(true);
+          else if (d.status === 'rejected' || d.status === 'cancelled') {
+            if (msg) msg.textContent = 'Pagamento cancelado ou recusado.';
+          } else if (manual && msg) {
+            msg.textContent = 'Aguardando confirmação do banco (tente em 2s)...';
+          }
+        } catch {
+          // Silencioso
+        }
+      };
+
+      const onReturn = () => void checkNow(true);
+      const onVis = () => {
+        if (document.visibilityState === 'visible') void checkNow(true);
+      };
+      window.addEventListener('focus', onReturn);
+      document.addEventListener('visibilitychange', onVis);
+
+      modal.innerHTML = `
+        <div class="modal-box">
+          <span class="badge">Pix Instantâneo · Mercado Pago</span>
+          <h3 style="margin:8px 0 2px;font-family:var(--display);font-size:18px;">${offer.title}</h3>
+          <div style="font-size:24px;font-weight:800;color:var(--gold);margin-bottom:8px;">${offer.priceDisplay}</div>
+          ${
+            pix.qrCodeBase64
+              ? `<img src="data:image/png;base64,${pix.qrCodeBase64}" alt="QR Code Pix" style="width:152px;height:152px;border-radius:12px;background:#fff;padding:6px;" />`
+              : ''
+          }
+          <div style="text-align:left;background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin:8px 0;font-size:11.5px;color:#cbd5e1;line-height:1.45;">
+            <strong>1.</strong> Copie o código Pix abaixo<br/>
+            <strong>2.</strong> Cole no Pix Copia e Cola do seu banco<br/>
+            <strong>3.</strong> Volte aqui — libera na hora!
+          </div>
+          <input id="sm-pix-input" type="text" readonly value="${pix.qrCode.replace(/"/g, '&quot;')}" style="width:100%;background:#070a14;color:#e2e8f0;border:1px solid rgba(56,189,248,0.4);border-radius:10px;padding:9px;font-size:11px;font-family:monospace;margin-bottom:8px;user-select:all;-webkit-user-select:all;" />
+          <p id="sm-pix-msg" class="small-muted" style="margin:0 0 8px;">Aguardando pagamento Pix...</p>
+          <button id="sm-pix-copy" class="btn btn-primary" style="margin-bottom:7px;">Copiar código Pix</button>
+          <button id="sm-pix-verify" class="btn btn-green" style="margin-bottom:7px;padding:11px;">Já paguei — liberar agora</button>
+          ${
+            pix.ticketUrl
+              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn" style="width:100%;text-decoration:none;margin-bottom:7px;">Pagar no app Mercado Pago</a>`
+              : ''
+          }
+          <button id="sm-pix-close" class="btn" style="width:100%;">Fechar</button>
+        </div>
+      `;
+
+      document.body.appendChild(modal);
+
+      const input = modal.querySelector('#sm-pix-input') as HTMLInputElement | null;
+      input?.addEventListener('click', () => {
+        input.focus();
+        input.select();
+        input.setSelectionRange(0, input.value.length);
+      });
+
+      modal.querySelector('#sm-pix-copy')?.addEventListener('click', async () => {
+        const ok = await copyPixReliably(pix.qrCode);
+        const btn = modal.querySelector('#sm-pix-copy');
+        if (ok && btn) btn.textContent = 'Pix copiado! Abra seu banco';
+        else if (input && btn) {
+          input.focus();
+          input.select();
+          input.setSelectionRange(0, input.value.length);
+          btn.textContent = 'Toque e segure no código acima para copiar';
+        }
+      });
+
+      modal.querySelector('#sm-pix-verify')?.addEventListener('click', () => void checkNow(true));
+      modal.querySelector('#sm-pix-close')?.addEventListener('click', () => finish(false));
+
+      const timer = window.setInterval(() => void checkNow(false), 1500);
+    });
+
+    return { approved };
+  } catch {
+    loading.remove();
+    return { approved: false, error: 'Sem conexão com o servidor Pix.' };
+  }
+}
