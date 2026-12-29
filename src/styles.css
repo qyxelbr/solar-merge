@@ -43,16 +43,28 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
   padding: 8px 10px 10px;
+  overflow: hidden;
+}
+
+.canvas-stage {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 #game-canvas {
-  width: auto;
   max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: 100%;
-  max-height: calc(100dvh - 152px);
   aspect-ratio: 400 / 540;
+  object-fit: contain;
   border-radius: 18px;
   border: 2px solid rgba(56, 189, 248, 0.35);
   background: #090e1c;
@@ -68,6 +80,28 @@ body {
   flex-direction: column;
   gap: 6px;
   flex-shrink: 0;
+}
+
+/* No PC / telas largas: câmara à esquerda e painel interativo completo ao lado (zero corte em 100% zoom!) */
+@media (min-width: 820px) {
+  #game-wrap {
+    max-width: 860px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 24px;
+    padding: 18px 24px;
+  }
+
+  .canvas-stage {
+    height: 100%;
+    max-width: 440px;
+  }
+
+  #ui-root {
+    width: 340px;
+    gap: 10px;
+  }
 }
 
 .hud-top {
