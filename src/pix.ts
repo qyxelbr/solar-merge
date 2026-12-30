@@ -41,6 +41,25 @@ export async function copyPixReliably(text: string): Promise<boolean> {
 }
 
 export async function checkPendingPixRecovery(): Promise<string | null> {
+  // 1. Verifica retorno do Mercado Pago Checkout Pro (Cartão / Saldo MP) validando no servidor
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const mpPaymentId = params.get('payment_id') || params.get('collection_id');
+    if (mpPaymentId && /^\d+$/.test(mpPaymentId)) {
+      const r = await fetch(`/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
+      if (r.ok) {
+        const d = (await r.json()) as { status?: string; offerId?: string };
+        if (d.status === 'approved' && d.offerId) {
+          window.history.replaceState({}, '', window.location.pathname);
+          localStorage.removeItem(PENDING_KEY);
+          return d.offerId;
+        }
+      }
+    }
+  } catch {
+    // Continua para verificação local
+  }
+
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(PENDING_KEY);
@@ -201,11 +220,7 @@ export async function runPixCheckout(
           <p id="sm-pix-msg" class="small-muted" style="margin:0 0 8px;">Aguardando pagamento Pix...</p>
           <button id="sm-pix-copy" class="btn btn-primary" style="margin-bottom:7px;">Copiar código Pix</button>
           <button id="sm-pix-verify" class="btn btn-green" style="margin-bottom:7px;padding:11px;">Já paguei — liberar agora</button>
-          ${
-            pix.ticketUrl
-              ? `<a href="${pix.ticketUrl}" target="_blank" rel="noopener noreferrer" class="btn" style="width:100%;text-decoration:none;margin-bottom:7px;">Pagar no app Mercado Pago</a>`
-              : ''
-          }
+          <button id="sm-card-btn" class="btn" style="width:100%;margin-bottom:7px;border-color:rgba(56,189,248,0.45);color:var(--cyan);">Pagar com Cartão / Saldo Mercado Pago</button>
           <button id="sm-pix-close" class="btn" style="width:100%;">Fechar</button>
         </div>
       `;
@@ -232,6 +247,27 @@ export async function runPixCheckout(
       });
 
       modal.querySelector('#sm-pix-verify')?.addEventListener('click', () => void checkNow(true));
+      modal.querySelector('#sm-card-btn')?.addEventListener('click', async () => {
+        const btn = modal.querySelector('#sm-card-btn');
+        if (btn) btn.textContent = 'Abrindo Checkout Mercado Pago...';
+        try {
+          const r = await fetch('/api/checkout/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ offerId }),
+          });
+          if (r.ok) {
+            const d = (await r.json()) as { checkoutUrl?: string };
+            if (d.checkoutUrl) {
+              window.location.href = d.checkoutUrl;
+              return;
+            }
+          }
+          if (btn) btn.textContent = 'Erro ao abrir cartão — use o Pix acima';
+        } catch {
+          if (btn) btn.textContent = 'Erro de conexão — use o Pix acima';
+        }
+      });
       modal.querySelector('#sm-pix-close')?.addEventListener('click', () => finish(false));
 
       const timer = window.setInterval(() => void checkNow(false), 1500);
