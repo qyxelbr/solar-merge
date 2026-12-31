@@ -414,6 +414,7 @@ function openGameOverModal(): void {
       </button>
       <button id="sm-restart" class="btn" style="width:100%;margin-bottom:8px;padding:12px;">Jogar de novo (Nível ${save.level})</button>
       <button id="sm-share" class="btn" style="width:100%;border-color:rgba(34,197,94,0.4);color:var(--green);">Desafiar amigo no WhatsApp</button>
+      <a href="https://qyxelbr.itch.io/" target="_blank" rel="noopener noreferrer" class="small-muted" style="display:block;text-align:center;margin-top:10px;text-decoration:none;opacity:0.85;">Mais jogos grátis da Qyxel →</a>
     </div>
   `;
   document.body.appendChild(modal);

@@ -3,6 +3,10 @@
 import { getSolarOffer } from './meta/offers.ts';
 
 const PENDING_KEY = 'solar_merge_pending_pix';
+const API_BASE =
+  typeof window !== 'undefined' && window.location.hostname.endsWith('.pages.dev')
+    ? ''
+    : 'https://solar-merge.pages.dev';
 
 interface PendingPix {
   paymentId: string;
@@ -46,7 +50,7 @@ export async function checkPendingPixRecovery(): Promise<string | null> {
     const params = new URLSearchParams(window.location.search);
     const mpPaymentId = params.get('payment_id') || params.get('collection_id');
     if (mpPaymentId && /^\d+$/.test(mpPaymentId)) {
-      const r = await fetch(`/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
+      const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(mpPaymentId)}`);
       if (r.ok) {
         const d = (await r.json()) as { status?: string; offerId?: string };
         if (d.status === 'approved' && d.offerId) {
@@ -73,7 +77,7 @@ export async function checkPendingPixRecovery(): Promise<string | null> {
       localStorage.removeItem(PENDING_KEY);
       return null;
     }
-    const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
+    const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(pending.paymentId)}`);
     if (!r.ok) return null;
     const data = (await r.json()) as { status?: string };
     if (data.status === 'approved') {
@@ -95,7 +99,7 @@ export async function restorePixByPaymentId(
   const clean = paymentId.replace(/\D/g, '');
   if (!clean) return { ok: false, message: 'Digite o número da transação Pix do Mercado Pago.' };
   try {
-    const r = await fetch(`/api/pix/status?id=${encodeURIComponent(clean)}`);
+    const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(clean)}`);
     if (!r.ok) return { ok: false, message: 'Transação não encontrada.' };
     const data = (await r.json()) as { status?: string; offerId?: string };
     if (data.status === 'approved' && data.offerId) {
@@ -126,7 +130,7 @@ export async function runPixCheckout(
   document.body.appendChild(loading);
 
   try {
-    const res = await fetch('/api/pix/create', {
+    const res = await fetch(`${API_BASE}/api/pix/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ offerId }),
@@ -180,7 +184,7 @@ export async function runPixCheckout(
         const msg = modal.querySelector('#sm-pix-msg');
         if (manual && msg) msg.textContent = 'Verificando confirmação no Mercado Pago...';
         try {
-          const r = await fetch(`/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
+          const r = await fetch(`${API_BASE}/api/pix/status?id=${encodeURIComponent(pix.paymentId)}`);
           if (!r.ok) return;
           const d = (await r.json()) as { status?: string };
           if (d.status === 'approved') finish(true);
@@ -251,7 +255,7 @@ export async function runPixCheckout(
         const btn = modal.querySelector('#sm-card-btn');
         if (btn) btn.textContent = 'Abrindo Checkout Mercado Pago...';
         try {
-          const r = await fetch('/api/checkout/create', {
+          const r = await fetch(`${API_BASE}/api/checkout/create`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ offerId }),
